@@ -1,0 +1,214 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../app/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================
+// USER & AUTHENTICATION
+// ============================================
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime?
+  image         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // User preferences and context
+  timezone    String? @default("UTC")
+  preferences Json? // Store user preferences as JSON
+
+  // Relations
+  accounts     Account[]
+  chat         Chat? // Single chat per user
+  role         Role          @default(user)
+  memoryChunks MemoryChunk[]
+  userContext  UserContext?
+
+  @@index([email])
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ============================================
+// CHAT SYSTEM (Single Persistent Chat)
+// ============================================
+
+model Chat {
+  id        String   @id @default(uuid())
+  userId    String   @unique // One chat per user
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Chat metadata
+  messageCount Int      @default(0)
+  lastActiveAt DateTime @default(now())
+
+  // Relations
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages Message[]
+
+  @@index([userId])
+  @@index([lastActiveAt])
+}
+
+model Message {
+  id      String      @id @default(uuid())
+  chatId  String
+  content String      @db.Text // Use Text for long messages
+  role    MessageRole
+
+  // Optional fields
+  image    String? @db.Text // Base64 data URL or image reference
+  metadata Json? // Store any additional metadata (e.g., token count, model used)
+
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  chat         Chat          @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  memoryChunks MemoryChunk[] // Messages can be chunked for RAG
+
+  @@index([chatId, createdAt])
+}
+
+// ============================================
+// RAG-BASED MEMORY SYSTEM
+// ============================================
+
+model MemoryChunk {
+  id        String  @id @default(uuid())
+  userId    String
+  messageId String? // Optional: link to original message
+
+  // Chunk content and metadata
+  content   String    @db.Text // The actual text chunk
+  embedding String?   @db.Text // Vector embedding (stored as JSON array or binary)
+  chunkType ChunkType @default(conversation)
+
+  // Semantic metadata for better retrieval
+  topic      String? // Main topic/theme of this chunk
+  entities   String[] // Named entities mentioned (people, places, etc.)
+  keywords   String[] // Important keywords for search
+  importance Float    @default(0.5) // Relevance score (0-1)
+
+  // Temporal context
+  timestamp DateTime @default(now())
+
+  // Relations
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  message Message? @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  // For pgvector extension, you would add:
+  // @@index([embedding], type: Ivfflat) // or Hnsw
+
+  @@index([userId, timestamp])
+  @@index([userId, chunkType])
+  @@index([userId, importance])
+}
+
+// ============================================
+// USER CONTEXT (Long-term Memory)
+// ============================================
+
+model UserContext {
+  id     String @id @default(uuid())
+  userId String @unique
+
+  // Structured facts about the user (for quick access without RAG)
+  // These are extracted and maintained separately from chunks
+  facts          Json // { "name": "John", "location": "NYC", "occupation": "..." }
+  preferences    Json // { "tone": "casual", "responseLength": "concise" }
+  importantDates Json? // Birthdays, anniversaries, etc.
+  interests      String[] // Array of user interests for quick filtering
+
+  // Metadata
+  lastUpdated DateTime @default(now())
+  factCount   Int      @default(0)
+
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ============================================
+// CONVERSATION SESSIONS (Optional - for analytics)
+// ============================================
+
+model ConversationSession {
+  id     String @id @default(uuid())
+  userId String
+
+  // Session metadata
+  startTime DateTime  @default(now())
+  endTime   DateTime?
+  topic     String? // Main topic discussed
+  summary   String?   @db.Text // Brief summary for this session
+
+  // Message range
+  messageCount Int @default(0)
+
+  @@index([userId, startTime])
+}
+
+// ============================================
+// ENUMS
+// ============================================
+
+enum Role {
+  admin
+  user
+  guest
+}
+
+enum MessageRole {
+  system
+  user
+  assistant
+}
+
+enum ChunkType {
+  conversation // Regular chat messages
+  fact // Extracted facts about user
+  preference // User preferences
+  event // Important events/dates
+  document // If you allow document uploads
+  code // Code snippets
+  summary // Periodic summaries (optional)
+}

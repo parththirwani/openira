@@ -1,0 +1,199 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../app/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================
+// USER & AUTHENTICATION
+// ============================================
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime?
+  image         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // User preferences and context
+  timezone      String?   @default("UTC")
+  preferences   Json?
+
+  // Relations
+  accounts      Account[]
+  chats         Chat[]                    // Multiple chats possible (including old IP-based ones)
+  role          Role      @default(user)
+  memoryChunks  MemoryChunk[]
+  userContext   UserContext?
+
+  @@index([email])
+}
+
+model Account {
+  id                String   @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ============================================
+// CHAT SYSTEM (Single Persistent Chat per user or IP)
+// ============================================
+model Chat {
+  id            String    @id @default(uuid())
+  userId        String    @unique   // Still unique: one chat per userId (real or ip:...)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Chat metadata
+  messageCount  Int       @default(0)
+  lastActiveAt  DateTime  @default(now())
+
+  // Relations
+  messages      Message[]
+
+  user          User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([lastActiveAt])
+}
+model Message {
+  id        String      @id @default(uuid())
+  chatId    String
+  content   String      @db.Text
+  role      MessageRole
+
+  // Optional fields
+  image     String?     @db.Text
+  metadata  Json?
+
+  // Timestamps
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  // Relations
+  chat      Chat        @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  memoryChunks MemoryChunk[]
+
+  @@index([chatId, createdAt])
+}
+
+// ============================================
+// RAG-BASED MEMORY SYSTEM
+// ============================================
+model MemoryChunk {
+  id          String    @id @default(uuid())
+  userId      String
+  messageId   String?   // Optional link to original message
+
+  // Chunk content and metadata
+  content     String    @db.Text
+  embedding   String?   @db.Text
+  chunkType   ChunkType @default(conversation)
+
+  // Semantic metadata
+  topic       String?
+  entities    String[]
+  keywords    String[]
+  importance  Float     @default(0.5)
+
+  // Temporal context
+  timestamp   DateTime  @default(now())
+
+  // Relations
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  message     Message?  @relation(fields: [messageId], references: [id], onDelete: SetNull)
+
+  @@index([userId, timestamp])
+  @@index([userId, chunkType])
+  @@index([userId, importance])
+}
+
+// ============================================
+// USER CONTEXT (Long-term Memory)
+// ============================================
+model UserContext {
+  id           String   @id @default(uuid())
+  userId       String   @unique
+
+  facts        Json
+  preferences  Json
+  importantDates Json?
+  interests    String[]
+
+  lastUpdated  DateTime @default(now())
+  factCount    Int      @default(0)
+
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ============================================
+// CONVERSATION SESSIONS (Optional - for analytics)
+// ============================================
+model ConversationSession {
+  id           String   @id @default(uuid())
+  userId       String
+
+  startTime    DateTime @default(now())
+  endTime      DateTime?
+  topic        String?
+  summary      String?  @db.Text
+
+  messageCount Int      @default(0)
+
+  @@index([userId, startTime])
+}
+
+// ============================================
+// ENUMS
+// ============================================
+enum Role {
+  admin
+  user
+  guest
+}
+
+enum MessageRole {
+  system
+  user
+  assistant
+}
+
+enum ChunkType {
+  conversation
+  fact
+  preference
+  event
+  document
+  code
+  summary
+}
